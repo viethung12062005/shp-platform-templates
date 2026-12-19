@@ -1,0 +1,17 @@
+# Mounting an existing ConfigMap (in-cluster CA bundle, GOP-23) read-only into a service container.
+image:
+  repository: ghcr.io/viethung12062005/shp-ai
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+env:
+  OPENSEARCH_CA_CERT: /etc/ssl/certs/shp-internal-ca.crt
+extraVolumes:
+  - name: internal-ca
+    configMap:
+      name: shp-internal-ca-bundle
+      items:
+        - { key: ca.crt, path: shp-internal-ca.crt }
+extraVolumeMounts:
+  - name: internal-ca
+    mountPath: /etc/ssl/certs/shp-internal-ca.crt
+    subPath: shp-internal-ca.crt
+    readOnly: true

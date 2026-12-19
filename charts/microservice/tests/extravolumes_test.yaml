@@ -1,0 +1,151 @@
+suite: extraVolumes and extraVolumeMounts (existing ConfigMaps and Secrets)
+templates:
+  - workload.yaml
+release:
+  name: demo
+  namespace: default
+set:
+  image.repository: ghcr.io/viethung12062005/shp-ai
+  image.tag: local
+tests:
+  - it: adds no extra volumes or mounts by default
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - { name: tmp, emptyDir: {} }
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - { name: tmp, mountPath: /tmp }
+
+  - it: mounts the internal CA bundle ConfigMap read-only
+    set:
+      extraVolumes:
+        - name: internal-ca
+          configMap:
+            name: shp-internal-ca-bundle
+            items:
+              - { key: ca.crt, path: shp-internal-ca.crt }
+      extraVolumeMounts:
+        - name: internal-ca
+          mountPath: /etc/ssl/certs/shp-internal-ca.crt
+          subPath: shp-internal-ca.crt
+          readOnly: true
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[1]
+          value:
+            name: internal-ca
+            configMap:
+              name: shp-internal-ca-bundle
+              items:
+                - { key: ca.crt, path: shp-internal-ca.crt }
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[1]
+          value:
+            name: internal-ca
+            mountPath: /etc/ssl/certs/shp-internal-ca.crt
+            subPath: shp-internal-ca.crt
+            readOnly: true
+
+  - it: appends extraVolumes and extraVolumeMounts after built-in volumes and works on Rollout
+    set:
+      rollout.enabled: true
+      configFiles:
+        - { path: /etc/demo/app.json, content: '{"tls":true}' }
+      workloadIdentity.tokenAudience: https://api.example.org/idp/realms/shp
+      extraVolumes:
+        - name: tls-ca
+          secret:
+            secretName: opensearch-tls
+            items:
+              - { key: ca.crt, path: ca.crt }
+      extraVolumeMounts:
+        - name: tls-ca
+          mountPath: /var/run/secrets/shp-ca
+          readOnly: true
+    asserts:
+      - isKind:
+          of: Rollout
+      - equal:
+          path: spec.template.spec.volumes[3]
+          value:
+            name: tls-ca
+            secret:
+              secretName: opensearch-tls
+              items:
+                - { key: ca.crt, path: ca.crt }
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[3]
+          value:
+            name: tls-ca
+            mountPath: /var/run/secrets/shp-ca
+            readOnly: true
+
+  - it: accepts PSS restricted volume types (configMap, secret, projected, emptyDir)
+    set:
+      extraVolumes:
+        - name: cm-vol
+          configMap:
+            name: app-config
+        - name: sec-vol
+          secret:
+            secretName: app-secret
+        - name: proj-vol
+          projected:
+            sources:
+              - configMap:
+                  name: ca-bundle
+        - name: scratch-vol
+          emptyDir: {}
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[1].name
+          value: cm-vol
+      - equal:
+          path: spec.template.spec.volumes[2].name
+          value: sec-vol
+      - equal:
+          path: spec.template.spec.volumes[3].name
+          value: proj-vol
+      - equal:
+          path: spec.template.spec.volumes[4]
+          value:
+            name: scratch-vol
+            emptyDir: {}
+
+  - it: rejects a hostPath volume in extraVolumes
+    set:
+      extraVolumes:
+        - name: host-root
+          hostPath:
+            path: /etc
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects an nfs volume in extraVolumes
+    set:
+      extraVolumes:
+        - name: legacy-nfs
+          nfs:
+            server: 10.0.0.10
+            path: /exports/data
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects a relative mountPath in extraVolumeMounts
+    set:
+      extraVolumeMounts:
+        - name: internal-ca
+          mountPath: etc/ssl/certs/shp-internal-ca.crt
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects an extraVolume without a name
+    set:
+      extraVolumes:
+        - configMap:
+            name: shp-internal-ca-bundle
+    asserts:
+      - failedTemplate: {}

@@ -31,6 +31,40 @@
         "tokenPath": { "type": "string", "pattern": "^/[^\\s]*$" }
       }
     },
+    "extraVolumes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "minProperties": 2,
+        "maxProperties": 2,
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "configMap": { "type": "object" },
+          "csi": { "type": "object" },
+          "downwardAPI": { "type": "object" },
+          "emptyDir": { "type": "object" },
+          "ephemeral": { "type": "object" },
+          "persistentVolumeClaim": { "type": "object" },
+          "projected": { "type": "object" },
+          "secret": { "type": "object" }
+        }
+      }
+    },
+    "extraVolumeMounts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "mountPath"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "mountPath": { "type": "string", "pattern": "^/[^\\s]*$" },
+          "subPath": { "type": "string" },
+          "readOnly": { "type": "boolean" }
+        }
+      }
+    },
     "podSecurityContext": { "type": "object", "properties": { "runAsNonRoot": { "const": true } } },
     "containerSecurityContext": {
       "type": "object",

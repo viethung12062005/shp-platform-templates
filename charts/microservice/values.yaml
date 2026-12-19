@@ -91,6 +91,11 @@ httpRoute:                  # Gateway API
 # Example (web app runtime config): - { path: /usr/share/nginx/html/config.json, content: '{"authMode":"oidc"}' }
 configFiles: []
 
+# Existing volumes (ConfigMaps, Secrets or projected bundles such as shp-internal-ca-bundle) added to the pod and
+# mounted into the app container. Mount read-only whenever possible.
+extraVolumes: []
+extraVolumeMounts: []
+
 topologySpread:
   enabled: true             # spread evenly across zones (NFR-A3)
   maxSkew: 1

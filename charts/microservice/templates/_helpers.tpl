@@ -114,6 +114,9 @@ spec:
         {{- if .Values.workloadIdentity.tokenAudience }}
         - { name: client-assertion, mountPath: {{ trimSuffix "/" .Values.workloadIdentity.tokenPath }}, readOnly: true }
         {{- end }}
+        {{- with .Values.extraVolumeMounts }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
   volumes:
     - { name: tmp, emptyDir: {} }
     {{- if .Values.configFiles }}
@@ -136,6 +139,9 @@ spec:
               audience: {{ .Values.workloadIdentity.tokenAudience | quote }}
               expirationSeconds: {{ int .Values.workloadIdentity.tokenExpirationSeconds }}
               path: client-assertion.jwt
+    {{- end }}
+    {{- with .Values.extraVolumes }}
+    {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- if and .Values.topologySpread.enabled (gt (int .Values.replicaCount) 1) }}
   topologySpreadConstraints:
