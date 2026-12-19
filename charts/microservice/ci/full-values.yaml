@@ -25,3 +25,14 @@ httpRoute:
   enabled: true
   parentRefs: [{ name: shp-gateway, namespace: gateway }]
   hostnames: [api.example.org]
+extraVolumes:
+  - name: internal-ca
+    configMap:
+      name: shp-internal-ca-bundle
+      items:
+        - { key: ca.crt, path: shp-internal-ca.crt }
+extraVolumeMounts:
+  - name: internal-ca
+    mountPath: /etc/ssl/certs/shp-internal-ca.crt
+    subPath: shp-internal-ca.crt
+    readOnly: true

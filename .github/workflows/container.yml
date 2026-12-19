@@ -1,12 +1,16 @@
-# Reusable workflow: build image -> lint Dockerfile -> vulnerability scan -> SBOM -> (when push=true) push to ACR + cosign signature.
-# Signs in to Azure with OIDC (no secrets). Output: the image digest.
+# Reusable workflow: build image -> lint Dockerfile -> vulnerability scan -> SBOM -> (when push=true) push to GHCR or ACR + cosign signature.
+# Runs natively on linux/arm64 (ubuntu-24.04-arm) and pushes to GHCR by default (ADR-0026), while keeping ACR OIDC backward compatibility.
 name: container
 on:
   workflow_call:
     inputs:
       context: { type: string, required: true }
       dockerfile: { type: string, default: Dockerfile }
-      image-name: { type: string, required: true, description: "Repository name in ACR, e.g. scheduling" }
+      image-name: { type: string, required: true, description: "Image repository name, e.g. scheduling" }
+      image-prefix: { type: string, default: "shp-", description: "Prefix for GHCR repo name, e.g. shp-ai (skipped when image-name already starts with it)" }
+      ghcr-repo: { type: string, default: "", description: "Optional full GHCR repository override (defaults to ghcr.io/<owner>/<image-prefix><image-name>)" }
+      registry: { type: string, default: "", description: "Target registry: ghcr or acr (empty = acr when acr-name is set, else ghcr)" }
+      runner: { type: string, default: "ubuntu-24.04-arm", description: "GitHub Actions runner label (native arm64 by default)" }
       push: { type: boolean, default: false }
       acr-name: { type: string, default: "" }
       azure-client-id: { type: string, default: "" }
@@ -16,6 +20,9 @@ on:
       digest:
         description: "sha256 digest of the pushed image"
         value: ${{ jobs.build.outputs.digest }}
+      repository:
+        description: "Repository of the pushed image"
+        value: ${{ jobs.build.outputs.repository }}
 permissions:
   contents: read
 env:
@@ -23,14 +30,47 @@ env:
   TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     permissions:
       contents: read
-      id-token: write   # OIDC for Azure and keyless cosign
+      packages: write   # push to GHCR
+      id-token: write   # OIDC for keyless cosign (and Azure when registry=acr)
     outputs:
-      digest: ${{ steps.push.outputs.digest }}
+      digest: ${{ steps.push.outputs.digest || steps.push-acr.outputs.digest }}
+      repository: ${{ steps.push.outputs.repository || (inputs.push && steps.validate.outputs.registry == 'acr' && format('{0}.azurecr.io/{1}', inputs.acr-name, inputs.image-name) || '') }}
     steps:
+      - name: Validate inputs
+        id: validate
+        env:
+          REGISTRY: ${{ inputs.registry }}
+          IMAGE_NAME: ${{ inputs.image-name }}
+          IMAGE_PREFIX: ${{ inputs.image-prefix }}
+          GHCR_REPO: ${{ inputs.ghcr-repo }}
+          ACR_NAME: ${{ inputs.acr-name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$REGISTRY" ]; then
+            if [ -n "$ACR_NAME" ]; then
+              effective_registry="acr"
+            else
+              effective_registry="ghcr"
+            fi
+          elif [ "$REGISTRY" = "ghcr" ] || [ "$REGISTRY" = "acr" ]; then
+            effective_registry="$REGISTRY"
+          else
+            echo "::error::registry must be ghcr, acr, or empty"
+            exit 1
+          fi
+          if [ "$effective_registry" = "acr" ] && [ -z "$ACR_NAME" ]; then
+            echo "::error::acr-name is required when registry is acr"
+            exit 1
+          fi
+          [[ "$IMAGE_NAME" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "::error::invalid image-name (must match ^[a-z0-9][a-z0-9._-]*$)"; exit 1; }
+          [[ -z "$IMAGE_PREFIX" || "$IMAGE_PREFIX" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "::error::invalid image-prefix (must match ^[a-z0-9][a-z0-9._-]*$)"; exit 1; }
+          [[ -z "$GHCR_REPO" || "$GHCR_REPO" =~ ^ghcr\.io/[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid ghcr-repo (must match ghcr.io/<owner>/<repo>)"; exit 1; }
+          [[ -z "$ACR_NAME" || "$ACR_NAME" =~ ^[A-Za-z0-9]+$ ]] || { echo "::error::invalid acr-name (must be alphanumeric)"; exit 1; }
+          echo "registry=$effective_registry" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - name: Lint Dockerfile
@@ -45,15 +85,17 @@ jobs:
           context: ${{ inputs.context }}
           file: ${{ inputs.context }}/${{ inputs.dockerfile }}
           load: true
-          pull: true   # luôn kéo base image mới nhất: cache GHA không được giữ bản distroless cũ còn lỗi đã vá
+          pull: true   # always pull the latest base image so the GHA cache never retains a patched vulnerability
           tags: scan/${{ inputs.image-name }}:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Vulnerability scan (block fixable HIGH/CRITICAL)
+        env:
+          LOCAL_IMAGE: scan/${{ inputs.image-name }}:${{ github.sha }}
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
             --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress \
-            "scan/${{ inputs.image-name }}:${{ github.sha }}"
+            "$LOCAL_IMAGE"
       - name: SBOM (SPDX)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -61,19 +103,59 @@ jobs:
           format: spdx-json
           output-file: sbom.spdx.json
           upload-artifact: true
+      - name: Log in to GHCR
+        if: inputs.push && steps.validate.outputs.registry == 'ghcr'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+      - name: Push scanned image to GHCR
+        id: push
+        if: inputs.push && steps.validate.outputs.registry == 'ghcr'
+        env:
+          LOCAL_IMAGE: scan/${{ inputs.image-name }}:${{ github.sha }}
+          IMAGE_NAME: ${{ inputs.image-name }}
+          IMAGE_PREFIX: ${{ inputs.image-prefix }}
+          GHCR_REPO: ${{ inputs.ghcr-repo }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ -n "$GHCR_REPO" ]; then
+            target_repo="${GHCR_REPO,,}"
+          else
+            prefix="${IMAGE_PREFIX,,}"
+            name="${IMAGE_NAME,,}"
+            if [ -n "$prefix" ] && [[ "$name" != "${prefix}"* ]]; then
+              name="${prefix}${name}"
+            fi
+            target_repo="ghcr.io/${REPO_OWNER,,}/${name}"
+          fi
+          docker tag "$LOCAL_IMAGE" "$target_repo:sha-$GITHUB_SHA"
+          docker push "$target_repo:sha-$GITHUB_SHA"
+          ref=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$target_repo:sha-$GITHUB_SHA" | grep -m1 "^${target_repo}@sha256:")
+          digest="${ref#"${target_repo}@"}"
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Failed to extract sha256 digest for pushed GHCR image"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "repository=$target_repo" >> "$GITHUB_OUTPUT"
+          echo "Published $target_repo@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Sign in to Azure (OIDC)
-        if: inputs.push
+        if: inputs.push && steps.validate.outputs.registry == 'acr'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ inputs.azure-client-id }}
           tenant-id: ${{ inputs.azure-tenant-id }}
           subscription-id: ${{ inputs.azure-subscription-id }}
       - name: Sign in to ACR
-        if: inputs.push
-        run: az acr login --name "${{ inputs.acr-name }}"
+        if: inputs.push && steps.validate.outputs.registry == 'acr'
+        env:
+          ACR_NAME: ${{ inputs.acr-name }}
+        run: az acr login --name "$ACR_NAME"
       - name: Push image to ACR
-        id: push
-        if: inputs.push
+        id: push-acr
+        if: inputs.push && steps.validate.outputs.registry == 'acr'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ inputs.context }}
@@ -91,7 +173,10 @@ jobs:
       - name: Sign image and attach SBOM (keyless cosign)
         if: inputs.push
         env:
-          IMAGE: ${{ inputs.acr-name }}.azurecr.io/${{ inputs.image-name }}@${{ steps.push.outputs.digest }}
+          DIGEST: ${{ steps.push.outputs.digest || steps.push-acr.outputs.digest }}
+          TARGET_REPO: ${{ steps.push.outputs.repository || format('{0}.azurecr.io/{1}', inputs.acr-name, inputs.image-name) }}
         run: |
-          cosign sign --yes "$IMAGE"
-          cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$IMAGE"
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::invalid image digest"; exit 1; }
+          cosign sign --yes "$TARGET_REPO@$DIGEST"
+          cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$TARGET_REPO@$DIGEST"

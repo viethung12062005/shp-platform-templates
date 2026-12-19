@@ -5,8 +5,9 @@ on:
   workflow_call:
     inputs:
       service: { type: string, required: true }
-      environment: { type: string, required: true, description: "uat or prod" }
+      environment: { type: string, required: true, description: "uat, prod or oci" }
       digest: { type: string, required: true, description: "sha256:..." }
+      repository: { type: string, default: "", description: "Optional image repository to update (.image.repository), e.g. ghcr.io/owner/shp-ai" }
       gitops-owner: { type: string, required: true, description: "Owner (user/org) of the GitOps repo" }
       gitops-repo: { type: string, required: true, description: "GitOps repo name (without owner)" }
       gitops-app-id: { type: string, required: true, description: "ID of the bot GitHub App (not a secret)" }
@@ -25,14 +26,16 @@ jobs:
         env:
           ENVIRONMENT: ${{ inputs.environment }}
           DIGEST: ${{ inputs.digest }}
+          REPOSITORY: ${{ inputs.repository }}
           SERVICE: ${{ inputs.service }}
           MODE: ${{ inputs.mode }}
         run: |
-          [[ "$ENVIRONMENT" =~ ^(uat|prod)$ ]] || { echo "environment must be uat or prod"; exit 1; }
+          [[ "$ENVIRONMENT" =~ ^(uat|prod|oci)$ ]] || { echo "environment must be uat, prod or oci"; exit 1; }
           [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "invalid digest"; exit 1; }
+          [[ -z "$REPOSITORY" || "$REPOSITORY" =~ ^[a-z0-9._-]+(:[0-9]+)?(/[a-z0-9._-]+)+$ ]] || { echo "invalid repository"; exit 1; }
           [[ "$SERVICE" =~ ^[a-z0-9-]+$ ]] || { echo "invalid service name"; exit 1; }
           [[ "$MODE" =~ ^(pr|commit)$ ]] || { echo "mode must be pr or commit"; exit 1; }
-          if [ "$ENVIRONMENT" = prod ] && [ "$MODE" = commit ]; then echo "prod must always go through a PR"; exit 1; fi
+          if [[ "$ENVIRONMENT" =~ ^(prod|oci)$ ]] && [ "$MODE" = commit ]; then echo "$ENVIRONMENT must always go through a PR"; exit 1; fi
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
         with:
@@ -49,8 +52,10 @@ jobs:
         env:
           FILE: envs/${{ inputs.environment }}/${{ inputs.service }}/values.yaml
           DIGEST: ${{ inputs.digest }}
+          REPOSITORY: ${{ inputs.repository }}
         run: |
           [ -f "$FILE" ] || { echo "$FILE not found in the GitOps repo"; exit 1; }
+          if [ -n "$REPOSITORY" ]; then yq -i '.image.repository = strenv(REPOSITORY)' "$FILE"; fi
           yq -i '.image.digest = strenv(DIGEST)' "$FILE"
           git diff --stat
       - name: Commit and push

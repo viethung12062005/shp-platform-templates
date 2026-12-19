@@ -11,17 +11,24 @@ pipeline but calls these templates so the checks are the same everywhere. Decisi
 | `.github/workflows/python-ci.yml` | (ai, ml services) ruff, mypy, pytest + coverage, pip-audit |
 | `.github/workflows/dependency-check-db.yml` | Builds/refreshes the OWASP Dependency-Check vulnerability database (NVD, CISA KEV, RetireJS) and saves it to the Actions cache; triggered on a schedule from the default branch. `pr-checks` uses the prebuilt copy with `--noupdate` |
 | `.github/workflows/node-ci.yml` | (web app) prettier, eslint `--max-warnings=0`, tsc, vitest + coverage (thresholds in `vite.config.ts`), build, `npm audit` (production dependencies) |
-| `.github/workflows/container.yml` | hadolint -> build -> Trivy (blocks HIGH/CRITICAL) -> SBOM -> push to ACR (OIDC) -> cosign sign |
+| `.github/workflows/container.yml` | hadolint -> native `linux/arm64` build -> Trivy (blocks HIGH/CRITICAL) -> SBOM -> push to GHCR (or ACR via OIDC) -> cosign sign + attest |
 | `.github/workflows/helm-validate.yml` | `helm lint --strict`, render, kubeconform (CRDs included), Trivy config |
 | `.github/workflows/terraform-checks.yml` | `fmt`, `validate`, tflint, Trivy config (never `apply`) |
 | `.github/workflows/pr-checks.yml` | gitleaks, actionlint, dependency review, OWASP Dependency-Check (see [Dependency-Check suppressions](#dependency-check-suppressions)) |
 | `.github/workflows/pr-title.yml` | The PR title must follow `<story> (<task>): <description>` or `ENABLER (<task>): <description>` (docs/00-git-github.md §2.1 of the application repo); PRs opened by a bot are exempt. The caller runs on `pull_request` with `types: [opened, edited, synchronize, reopened]` |
-| `.github/workflows/gitops-promote.yml` | Updates the image digest in the GitOps repo (commit for UAT, PR for prod). The actual deploy is done by Argo CD |
+| `.github/workflows/gitops-promote.yml` | Updates the image digest (and optional repository) in the GitOps repo (commit for UAT, PR for prod and OCI). The actual deploy is done by Argo CD |
 | `.github/workflows/release-chart.yml` | Tag `chart-vX.Y.Z` -> push the chart to ACR (OCI) |
 | `examples/svc-scheduling.yml` | Example of a service's own workflow |
 
 ## How to use
 A service calls a template with `uses: viethung12062005/shp-platform-templates/.github/workflows/<file>@<tag>` (see `examples/`). **Always pin by tag or SHA**, never `@main`, so a template change does not break every service at once.
+
+Starting in `@v0.2.0`, caller jobs invoking `.github/workflows/container.yml@v0.2.0` must declare
+`permissions: { contents: read, packages: write, id-token: write }` (GitHub Actions requires the caller job to grant at
+least the permissions declared by the reusable workflow: `packages: write` for GHCR image push and `id-token: write` for
+keyless cosign signing and optional Azure OIDC; see `examples/svc-scheduling.yml`). When `inputs.registry` is omitted or
+empty, `container.yml` resolves it to `acr` if `acr-name` is set (preserving ACR backward compatibility) and `ghcr`
+otherwise.
 
 ### Releasing and upgrading
 1. Change the template through a PR into `main` as usual. Repos that use the template are not affected yet.
@@ -40,7 +47,7 @@ Rules for each `<suppress>`: match one package (`<packageUrl>`) or one vulnerabi
 ## Security principles
 - Every third-party action is **pinned by commit SHA** (with the version noted next to it); Dependabot proposes upgrades. Downloaded tools (kubeconform, actionlint) are **checksum**-verified; Trivy runs from an image **pinned by digest**.
 - No secrets in the repo. Azure sign-in uses an **OIDC federated credential**; the GitHub App bot can only write to the GitOps repo.
-- Workflows declare minimal `permissions`; `id-token: write` only on the job that needs it.
+- Workflows declare minimal `permissions`; `packages: write` and `id-token: write` are granted only on the job that needs them.
 - cosign signatures are *keyless* (public Sigstore): the signature metadata, including the repo name, is written to a public transparency log even when the repo is private. The cluster verifies signatures with Kyverno (GOP-07).
 
 ## Testing the chart
@@ -51,10 +58,11 @@ The unit tests under `charts/microservice/tests/` run with [`helm-unittest`](htt
 Checked with `helm lint --strict`, `kubeconform --strict` (with the Argo Rollouts, KEDA, Gateway API and Secrets Store CRDs) and `actionlint` + `shellcheck`.
 **Not yet run on real GitHub Actions** (needs the repo, OIDC and ACR): that check is ENV-05.
 
-## `microservice` chart: options for the web app
+## `microservice` chart: options for the web app and external volumes
 
 - `httpRoute.pathPrefixes`: several prefixes on one HTTPRoute (overrides `pathPrefix`). The Gateway API uses `[/fhir, /api]`, the web app keeps `/`.
-- `configFiles`: mount a read-only file from a ConfigMap, for example the web app's runtime `config.json` (`ci/web-values.yaml`).
+- `configFiles`: mount a read-only file from a ConfigMap created by the chart, for example the web app's runtime `config.json` (`ci/web-values.yaml`).
+- `extraVolumes` and `extraVolumeMounts`: attach existing ConfigMaps, Secrets or projected bundles (for example `shp-internal-ca-bundle` for in-cluster TLS, `ci/extra-volumes-values.yaml`) to the pod and mount them into the container (schema restricts `extraVolumes` to Kubernetes PSS `restricted` volume types; `hostPath`, `nfs`, etc. are rejected).
 
 ## `microservice` chart: Keycloak client assertion (IAM-02)
 
