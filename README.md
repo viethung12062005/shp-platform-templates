@@ -8,7 +8,7 @@ pipeline but calls these templates so the checks are the same everywhere. Decisi
 |---|---|
 | `charts/microservice/` | Chart for every service: Deployment or Argo Rollout (canary), HPA/KEDA, PDB, NetworkPolicy, HTTPRoute, Workload Identity, Key Vault CSI. Security defaults at *restricted* |
 | `.github/workflows/java-ci.yml` | Maven `-pl <modules> -am verify`: Spotless check, build with `-Werror`, tests (Testcontainers), JaCoCo >= threshold |
-| `.github/workflows/python-ci.yml` | (ai, ml services) ruff, mypy, pytest + coverage, pip-audit |
+| `.github/workflows/python-ci.yml` | (ai, ml services) ruff, mypy, pytest + coverage, pip-audit (`pip-audit-exceptions`: reviewed advisories, one `<id> <YYYY-MM-DD>` per line, at most 60 days ahead; an expired line fails the job) |
 | `.github/workflows/dependency-check-db.yml` | Builds/refreshes the OWASP Dependency-Check vulnerability database (NVD, CISA KEV, RetireJS) and saves it to the Actions cache; triggered on a schedule from the default branch. `pr-checks` uses the prebuilt copy with `--noupdate` |
 | `.github/workflows/node-ci.yml` | (web app) prettier, eslint `--max-warnings=0`, tsc, vitest + coverage (thresholds in `vite.config.ts`), build, `npm audit` (production dependencies) |
 | `.github/workflows/container.yml` | hadolint -> native `linux/arm64` build -> Trivy (blocks HIGH/CRITICAL) -> SBOM -> push to GHCR (or ACR via OIDC) -> cosign sign + attest |
