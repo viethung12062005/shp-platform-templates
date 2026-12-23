@@ -76,3 +76,94 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "shutdown.terminationGracePeriodSeconds (60) must be greater than shutdown.preStopSleepSeconds (30) + shutdown.appShutdownTimeoutSeconds (30)"
+
+  - it: renders the native sleep hook at the exact Kubernetes 1.30 lower boundary
+    capabilities:
+      majorVersion: 1
+      minorVersion: 30
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle
+          value:
+            preStop:
+              sleep: { seconds: 10 }
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: does not add prestop-skipped below Kubernetes 1.30 when preStopSleepSeconds is 0
+    capabilities:
+      majorVersion: 1
+      minorVersion: 29
+    set:
+      shutdown.preStopSleepSeconds: 0
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].lifecycle
+      - notExists:
+          path: spec.template.metadata.annotations
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+
+  - it: applies graceful shutdown and zero-unavailable canary surge to Argo Rollout
+    set:
+      rollout.enabled: true
+    asserts:
+      - isKind:
+          of: Rollout
+      - equal:
+          path: spec.strategy.canary.maxUnavailable
+          value: 0
+      - equal:
+          path: spec.strategy.canary.maxSurge
+          value: 1
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle
+          value:
+            preStop:
+              sleep: { seconds: 10 }
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: rejects null shutdown block via schema instead of crashing on nil pointer
+    set:
+      shutdown: null
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects null shutdown.preStopSleepSeconds via schema
+    set:
+      shutdown.preStopSleepSeconds: null
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects null shutdown.appShutdownTimeoutSeconds via schema
+    set:
+      shutdown.appShutdownTimeoutSeconds: null
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects unknown keys under shutdown via schema
+    set:
+      shutdown.preStopSeconds: 15
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects shutdown.appShutdownTimeoutSeconds above 300 via schema
+    set:
+      shutdown.appShutdownTimeoutSeconds: 301
+      shutdown.terminationGracePeriodSeconds: 400
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects shutdown.terminationGracePeriodSeconds above 600 via schema
+    set:
+      shutdown.terminationGracePeriodSeconds: 601
+    asserts:
+      - failedTemplate: {}

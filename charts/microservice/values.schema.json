@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
-  "required": ["image"],
+  "required": ["image", "shutdown"],
   "properties": {
     "image": {
       "type": "object",
@@ -17,10 +17,12 @@
     "containerPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "shutdown": {
       "type": "object",
+      "required": ["preStopSleepSeconds", "appShutdownTimeoutSeconds", "terminationGracePeriodSeconds"],
+      "additionalProperties": false,
       "properties": {
         "preStopSleepSeconds": { "type": "integer", "minimum": 0, "maximum": 120 },
-        "appShutdownTimeoutSeconds": { "type": "integer", "minimum": 0 },
-        "terminationGracePeriodSeconds": { "type": "integer", "minimum": 1 }
+        "appShutdownTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 300 },
+        "terminationGracePeriodSeconds": { "type": "integer", "minimum": 1, "maximum": 600 }
       }
     },
     "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },

@@ -5,6 +5,7 @@ on:
     inputs:
       chart-path: { type: string, required: true }
       values-dir: { type: string, default: ci, description: "Directory (relative to the chart) holding the values files to test" }
+      kube-version: { type: string, default: "1.31.0", description: "Kubernetes version for helm lint/template and kubeconform (e.g. 1.31.0)" }
 permissions:
   contents: read
 env:
@@ -32,6 +33,7 @@ jobs:
         env:
           CHART: ${{ inputs.chart-path }}
           VALUES_DIR: ${{ inputs.values-dir }}
+          KUBE_VERSION: ${{ inputs.kube-version }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -41,9 +43,10 @@ jobs:
           for f in "${files[@]}"; do
             name=$(basename "$f" .yaml)
             echo "::group::$name"
-            helm lint "$CHART" --strict -f "$f"
-            helm template demo "$CHART" -f "$f" > "rendered/$name.yaml"
+            helm lint "$CHART" --strict --kube-version "$KUBE_VERSION" -f "$f"
+            helm template demo "$CHART" --kube-version "$KUBE_VERSION" -f "$f" > "rendered/$name.yaml"
             kubeconform -strict -summary \
+              -kubernetes-version "${KUBE_VERSION#v}" \
               -schema-location default \
               -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
               "rendered/$name.yaml"

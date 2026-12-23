@@ -91,7 +91,6 @@ The Keycloak side (the `kubernetes` identity provider and the `svc-*` clients) l
 `platform/charts/shp-keycloak`. `charts/microservice/ci/full-values.yaml` exercises the feature and
 `charts/microservice/tests/clientassertion_test.yaml` pins the rendered output.
 
----
 ## `microservice` chart: graceful shutdown (CD-20)
 
 A pod stop runs in this order: the `preStop` hook sleeps, the kubelet sends SIGTERM, the app drains its connections, and the kubelet sends SIGKILL when `terminationGracePeriodSeconds` ends. The sleep lets the endpoint leave the Services and the gateway before the app stops accepting connections.
@@ -99,14 +98,14 @@ A pod stop runs in this order: the `preStop` hook sleeps, the kubelet sends SIGT
 | Value | Default | Meaning |
 |---|---|---|
 | `shutdown.preStopSleepSeconds` | `10` | Length of the `preStop` sleep. `0` = no hook. The chart caps it at 120 s. |
-| `shutdown.appShutdownTimeoutSeconds` | `20` | How long the app needs to drain after SIGTERM. Spring Boot: `spring.lifecycle.timeout-per-shutdown-phase=20s` (`shp-service-defaults`). Python (uvicorn): set `--timeout-graceful-shutdown` to the same value in the image entrypoint. |
-| `shutdown.terminationGracePeriodSeconds` | `60` | Written to the pod as `terminationGracePeriodSeconds`. The Kubernetes default of 30 s is shorter than the default sleep plus drain. |
+| `shutdown.appShutdownTimeoutSeconds` | `20` | How long the app needs to drain after SIGTERM (capped at 300 s). Spring Boot: `spring.lifecycle.timeout-per-shutdown-phase=20s` (`shp-service-defaults`). Python (uvicorn): set `--timeout-graceful-shutdown` to the same value in the image entrypoint. |
+| `shutdown.terminationGracePeriodSeconds` | `60` | Written to the pod as `terminationGracePeriodSeconds` (capped at 600 s). The Kubernetes default of 30 s leaves no margin above the default 10 s + 20 s. |
 
 The chart refuses to render unless `terminationGracePeriodSeconds` > `preStopSleepSeconds` + `appShutdownTimeoutSeconds`.
 
-The hook uses the native `sleep` action, so it needs no shell in the image (the Java images are distroless). The action needs Kubernetes 1.30 or newer. Below 1.30 the chart does not render the hook and adds the pod annotation `shp.smart-hospital-platform/prestop-skipped: kubernetes-below-1.30`. The pod then drains without the head start, so check that annotation before you rely on the sleep.
+The hook uses the native `sleep` action, so it needs no shell in the image (the Java images are distroless). The action needs Kubernetes 1.30 or newer. Below 1.30 the chart does not render the hook and adds the pod annotation `shp.smart-hospital-platform/prestop-skipped: kubernetes-below-1.30`. The pod then drains without the head start, so check that annotation before you rely on the sleep. For offline renders with Helm 3 (whose default capabilities report Kubernetes 1.20), pass `--kube-version` (for example `--kube-version 1.31.0`) so the `preStop` hook is rendered; `.github/workflows/helm-validate.yml` passes `inputs.kube-version` (default `1.31.0`) to `helm lint`, `helm template` and `kubeconform`.
 
-Rollouts: the Deployment keeps `maxUnavailable: 0` and `maxSurge: 1`, so the old pod stops only after the new pod passes its readiness probe. `charts/microservice/tests/shutdown_test.yaml` pins these values.
+Rollouts: both the `Deployment` (`rollingUpdate`) and the Argo `Rollout` (`strategy.canary`) keep `maxUnavailable: 0` and `maxSurge: 1`, so an old pod stops only after the replacement pod passes its readiness probe. `charts/microservice/tests/shutdown_test.yaml` pins these values.
 
 Example for a service with a longer drain (`ci/shutdown-values.yaml` exercises the non-default values):
 
