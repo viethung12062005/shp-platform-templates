@@ -1,0 +1,9 @@
+image:
+  repository: example.azurecr.io/demo
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+replicaCount: 2
+# Non-default graceful shutdown (CD-20): 60 > 15 + 30 is required, the render fails otherwise.
+shutdown:
+  preStopSleepSeconds: 15
+  appShutdownTimeoutSeconds: 30
+  terminationGracePeriodSeconds: 60

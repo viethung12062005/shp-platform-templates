@@ -11,6 +11,16 @@ image:
 replicaCount: 2
 containerPort: 8080
 
+# Graceful shutdown (CD-20). On a pod stop the kubelet runs the preStop hook first and sends SIGTERM only when the hook
+# ends, so the pod keeps serving while its endpoint leaves the Services and the gateway. The hook is the native `sleep`
+# action: the Java images are distroless (no shell), and the action needs Kubernetes 1.30+. Below 1.30 the hook is not
+# rendered and the pod gets the annotation shp.smart-hospital-platform/prestop-skipped instead.
+# Checked at render time: terminationGracePeriodSeconds > preStopSleepSeconds + appShutdownTimeoutSeconds.
+shutdown:
+  preStopSleepSeconds: 10          # 0 = no preStop hook (the pod then drains without a head start)
+  appShutdownTimeoutSeconds: 20    # how long the app needs to drain after SIGTERM (Spring: timeout-per-shutdown-phase=20s)
+  terminationGracePeriodSeconds: 60  # SIGKILL after this many seconds; the Kubernetes default of 30 is too short
+
 # Non-sensitive environment variables (key -> value). Sensitive values go through secretEnv or keyVault.
 env: {}
 # Variables taken from an existing Secret: - { name: ConnectionStrings__Postgres, secretName: scheduling-db, key: connection }

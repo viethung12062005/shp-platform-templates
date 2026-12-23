@@ -43,6 +43,15 @@ app.kubernetes.io/part-of: smart-hospital-platform
 
 {{/* Pod template shared by the Deployment and the Rollout */}}
 {{- define "microservice.podTemplate" -}}
+{{- $preStop := int .Values.shutdown.preStopSleepSeconds }}
+{{- $appStop := int .Values.shutdown.appShutdownTimeoutSeconds }}
+{{- $grace := int .Values.shutdown.terminationGracePeriodSeconds }}
+{{- if le $grace (add $preStop $appStop) }}
+{{- fail (printf "shutdown.terminationGracePeriodSeconds (%d) must be greater than shutdown.preStopSleepSeconds (%d) + shutdown.appShutdownTimeoutSeconds (%d)" $grace $preStop $appStop) }}
+{{- end }}
+{{- /* The native sleep action needs Kubernetes 1.30+; older clusters get the annotation instead of a silent drop. */}}
+{{- $sleepSupported := semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version }}
+{{- $preStopSkipped := and (gt $preStop 0) (not $sleepSupported) }}
 metadata:
   labels:
     {{- include "microservice.selectorLabels" . | nindent 4 }}
@@ -50,7 +59,7 @@ metadata:
     azure.workload.identity/use: "true"
     {{- end }}
     {{- with .Values.podLabels }}{{ toYaml . | nindent 4 }}{{- end }}
-  {{- if or .Values.config .Values.configFiles .Values.podAnnotations }}
+  {{- if or .Values.config .Values.configFiles .Values.podAnnotations $preStopSkipped }}
   annotations:
     {{- if .Values.config }}
     checksum/config: {{ toYaml .Values.config | sha256sum }}
@@ -59,9 +68,13 @@ metadata:
     checksum/config-files: {{ toYaml .Values.configFiles | sha256sum }}
     {{- end }}
     {{- with .Values.podAnnotations }}{{ toYaml . | nindent 4 }}{{- end }}
+    {{- if $preStopSkipped }}
+    shp.smart-hospital-platform/prestop-skipped: "kubernetes-below-1.30"
+    {{- end }}
   {{- end }}
 spec:
   serviceAccountName: {{ include "microservice.serviceAccountName" . }}
+  terminationGracePeriodSeconds: {{ $grace }}
   # Azure Workload Identity reads its token from the automounted ServiceAccount volume, so it stays on while that
   # feature is enabled. The Keycloak assertion below comes from a projected volume and works either way.
   automountServiceAccountToken: {{ .Values.workloadIdentity.enabled }}
@@ -99,6 +112,11 @@ spec:
       livenessProbe:
         httpGet: { path: {{ .Values.probes.livePath }}, port: http }
         {{- toYaml .Values.probes.liveness | nindent 8 }}
+      {{- if and (gt $preStop 0) $sleepSupported }}
+      lifecycle:
+        preStop:
+          sleep: { seconds: {{ $preStop }} }
+      {{- end }}
       resources:
         {{- toYaml .Values.resources | nindent 8 }}
       securityContext:
