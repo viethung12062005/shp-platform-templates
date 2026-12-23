@@ -11,6 +11,8 @@ spec:
     matchLabels: {{- include "microservice.selectorLabels" . | nindent 6 }}
   strategy:
     canary:
+      maxUnavailable: 0
+      maxSurge: 1
       steps:
         {{- toYaml .Values.rollout.steps | nindent 8 }}
       {{- if .Values.rollout.analysis.enabled }}

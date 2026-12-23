@@ -1,0 +1,169 @@
+suite: Graceful shutdown (CD-20)
+templates:
+  - workload.yaml
+release:
+  name: demo
+  namespace: default
+set:
+  image.repository: example.azurecr.io/demo
+  image.digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+capabilities:
+  majorVersion: 1
+  minorVersion: 31
+tests:
+  - it: sleeps 10 s in preStop and waits 60 s before SIGKILL by default on Kubernetes 1.31
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle
+          value:
+            preStop:
+              sleep: { seconds: 10 }
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: keeps the rolling update at maxUnavailable 0 and maxSurge 1 (never below one ready pod)
+    asserts:
+      - equal:
+          path: spec.strategy.rollingUpdate
+          value: { maxUnavailable: 0, maxSurge: 1 }
+
+  - it: omits the hook when preStopSleepSeconds is 0 and still sets the grace period
+    set:
+      shutdown.preStopSleepSeconds: 0
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].lifecycle
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+
+  - it: takes preStopSleepSeconds and the grace period from values
+    set:
+      shutdown.preStopSleepSeconds: 15
+      shutdown.appShutdownTimeoutSeconds: 30
+      shutdown.terminationGracePeriodSeconds: 90
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds
+          value: 15
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 90
+
+  - it: does not render the native sleep hook below Kubernetes 1.30 and marks the pod instead
+    capabilities:
+      majorVersion: 1
+      minorVersion: 29
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].lifecycle
+      - equal:
+          path: spec.template.metadata.annotations
+          value:
+            shp.smart-hospital-platform/prestop-skipped: "kubernetes-below-1.30"
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+
+  - it: fails when the grace period is not longer than the hook plus the app drain
+    set:
+      shutdown.preStopSleepSeconds: 30
+      shutdown.appShutdownTimeoutSeconds: 30
+      shutdown.terminationGracePeriodSeconds: 60
+    asserts:
+      - failedTemplate:
+          errorMessage: "shutdown.terminationGracePeriodSeconds (60) must be greater than shutdown.preStopSleepSeconds (30) + shutdown.appShutdownTimeoutSeconds (30)"
+
+  - it: renders the native sleep hook at the exact Kubernetes 1.30 lower boundary
+    capabilities:
+      majorVersion: 1
+      minorVersion: 30
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle
+          value:
+            preStop:
+              sleep: { seconds: 10 }
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: does not add prestop-skipped below Kubernetes 1.30 when preStopSleepSeconds is 0
+    capabilities:
+      majorVersion: 1
+      minorVersion: 29
+    set:
+      shutdown.preStopSleepSeconds: 0
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].lifecycle
+      - notExists:
+          path: spec.template.metadata.annotations
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+
+  - it: applies graceful shutdown and zero-unavailable canary surge to Argo Rollout
+    set:
+      rollout.enabled: true
+    asserts:
+      - isKind:
+          of: Rollout
+      - equal:
+          path: spec.strategy.canary.maxUnavailable
+          value: 0
+      - equal:
+          path: spec.strategy.canary.maxSurge
+          value: 1
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle
+          value:
+            preStop:
+              sleep: { seconds: 10 }
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: rejects null shutdown block via schema instead of crashing on nil pointer
+    set:
+      shutdown: null
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects null shutdown.preStopSleepSeconds via schema
+    set:
+      shutdown.preStopSleepSeconds: null
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects null shutdown.appShutdownTimeoutSeconds via schema
+    set:
+      shutdown.appShutdownTimeoutSeconds: null
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects unknown keys under shutdown via schema
+    set:
+      shutdown.preStopSeconds: 15
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects shutdown.appShutdownTimeoutSeconds above 300 via schema
+    set:
+      shutdown.appShutdownTimeoutSeconds: 301
+      shutdown.terminationGracePeriodSeconds: 400
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects shutdown.terminationGracePeriodSeconds above 600 via schema
+    set:
+      shutdown.terminationGracePeriodSeconds: 601
+    asserts:
+      - failedTemplate: {}
